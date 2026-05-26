@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>EARTH 2066: 3D WSTLD</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Courier New', monospace;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        /* HUD Display */
+        #hud {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            color: #39ff14;
+            text-shadow: 2px 2px 0px #000;
+            font-size: 14px;
+            pointer-events: none;
+            z-index: 10;
+            background: rgba(0,0,0,0.4);
+            padding: 10px;
+            border: 1px solid #39ff14;
+        }
+        /* Crosshair */
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 10px;
+            height: 10px;
+            transform: translate(-50%, -50%);
+            color: #ff3333;
+            font-weight: bold;
+            pointer-events: none;
+            z-index: 10;
+        }
+        /* Mobile Touch Regions */
+        #joystick-zone {
+            position: absolute;
+            bottom: 40px;
+            left: 40px;
+            width: 120px;
+            height: 120px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 2px solid #39ff14;
+            border-radius: 50%;
+            z-index: 20;
+            touch-action: none;
+        }
+        #joystick-knob {
+            position: absolute;
+            top: 35px;
+            left: 35px;
+            width: 50px;
+            height: 50px;
+            background: #39ff14;
+            border-radius: 50%;
+            opacity: 0.8;
+            transition: transform 0.05s linear;
+        }
+        #look-zone {
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: 60%;
+            height: 100%;
+            z-index: 5;
+            touch-action: none;
+        }
+        #desktop-notice {
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            color: #888;
+            font-size: 10px;
+            pointer-events: none;
+        }
+    </style>
+    <!-- Include Three.js via CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="hud">
+        <strong>[ EARTH: 2066 ]</strong><br>
+        LOC: SECTOR_GLOBAL_ALPHA<br>
+        💧 WATER: 4.2L | ⚡ AMMO: 30 RDS<br>
+        <span style="color:#ff3333;">SURVIVOR STATUS: ALIVE</span>
+    </div>
+
+    <div id="crosshair">+</div>
+
+    <!-- Left side Touch Joystick for Movement -->
+    <div id="joystick-zone">
+        <div id="joystick-knob"></div>
+    </div>
+
+    <!-- Right side Touch Area for Camera Look -->
+    <div id="look-zone"></div>
+
+    <div id="desktop-notice">Mobile: Left Thumb=Move, Right Thumb=Look | PC: WASD + Mouse Drag Right Screen</div>
+
+    <script>
+        // --- 1. SETUP THREE.JS SCENE ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1a1510); // Ash-colored post-apocalyptic sky fog
+        scene.fog = new THREE.FogExp2(0x1a1510, 0.025);
+
+        const camera = new THREE.Camera(); // Using a wrapper pattern for clean FPS math
+        const cameraNode = new THREE.Object3D();
+        const fpsCamera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        fpsCamera.position.set(0, 1.8, 0); // Average eye level height (meters)
+        cameraNode.add(fpsCamera);
+        scene.add(cameraNode);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // --- 2. LIGHTING & ENVIRONMENT ---
+        const ambientLight = new THREE.AmbientLight(0x443322, 1.5);
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xffddaa, 0.5);
+        sunLight.position.set(10, 20, 10);
+        scene.add(sunLight);
+
+        // Wasteland Ground
+        const floorGeo = new THREE.PlaneGeometry(500, 500);
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x2c2520, roughness: 0.9 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+
+        // Procedural Ruins/Obstacles
+        const structures = [];
+        const ruinGeo = new THREE.BoxGeometry(4, 15, 4);
+        const ruinMat = new THREE.MeshStandardMaterial({ color: 0x444444, roughness: 1.0 });
+
+        for (let i = 0; i < 60; i++) {
+            const ruin = new THREE.Mesh(ruinGeo, ruinMat);
+            const x = (Math.random() - 0.5) * 300;
+            const z = (Math.random() - 0.5) * 300;
+            // Don't spawn right on top of player start
+            if (Math.abs(x) > 10 || Math.abs(z) > 10) {
+                ruin.position.set(x, 7.5, z);
+                scene.add(ruin);
+                structures.push(ruin);
+            }
+        }
+
+        // --- 3. MOBILE CONTROLS LOGIC ---
+        let moveInput = { x: 0, y: 0 }; // Joystick values between -1 and 1
+        let rotationInput = { x: 0, y: 0 }; // Camera angle variables
+        
+        // Joystick Touch Math
+        const joystickZone = document.getElementById('joystick-zone');
+        const knob = document.getElementById('joystick-knob');
+        const maxLimit = 35; // Maximum pixel drag distance for knob
+
+        let joystickActive = false;
+        let joyTouchId = null;
+        let joyStartX = 0;
+        let joyStartY = 0;
+
+        joystickZone.addEventListener('touchstart', (e) => {
+            if (joystickActive) return;
+            const touch = e.changedTouches[0];
+            joystickActive = true;
+            joyTouchId = touch.identifier;
+            joyStartX = touch.clientX;
+            joyStartY = touch.clientY;
+        }, { passive: true });
+
+        window.addEventListener('touchmove', (e) => {
+            if (!joystickActive) return;
+            for (let i = 0; i < e.touches.length; i++) {
+                if (e.touches[i].identifier === joyTouchId) {
+                    const touch = e.touches[i];
+                    let deltaX = touch.clientX - joyStartX;
+                    let deltaY = touch.clientY - joyStartY;
+
+                    // Clamp to joystick boundaries
+                    let distance = Math.sqrt(deltaX*deltaX + deltaY*deltaY);
+                    if (distance > maxLimit) {
+                        deltaX = (deltaX / distance) * maxLimit;
+                        deltaY = (deltaY / distance) * maxLimit;
+                    }
+
+                    knob.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
+                    
+                    // Normalize into movement ratios (-1 to 1)
+                    moveInput.x = deltaX / maxLimit;
+                    moveInput.y = deltaY / maxLimit;
+                }
+            }
+        }, { passive: false });
+
+        const endJoystick = (e) => {
+            if (!joystickActive) return;
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                if (e.changedTouches[i].identifier === joyTouchId) {
+                    joystickActive = false;
+                    joyTouchId = null;
+                    knob.style.transform = `translate(0px, 0px)`;
+                    moveInput.x = 0;
+                    moveInput.y = 0;
+                }
+            }
+        };
+        window.addEventListener('touchend', endJoystick);
+        window.addEventListener('touchcancel', endJoystick);
+
+        // Right-Screen Touch Look Math
+        const lookZone = document.getElementById('look-zone');
+        let lookActive = false;
+        let lookTouchId = null;
+        let lastLookX = 0;
+        let lastLookY = 0;
+
+        lookZone.addEventListener('touchstart', (e) => {
+            const touch = e.changedTouches[0];
+            lookActive = true;
+            lookTouchId = touch.identifier;
+            lastLookX = touch.clientX;
+            lastLookY = touch.clientY;
+        }, { passive: true });
+
+        window.addEventListener('touchmove', (e) => {
+            if (!lookActive) return;
+            for (let i = 0; i < e.touches.length; i++) {
+                if (e.touches[i].identifier === lookTouchId) {
+                    const touch = e.touches[i];
+                    let deltaX = touch.clientX - lastLookX;
+                    let deltaY = touch.clientY - lastLookY;
+
+                    // Update camera rotation configurations
+                    rotationInput.x -= deltaX * 0.005; // Horizontal sensitivity
+                    rotationInput.y -= deltaY * 0.005; // Vertical sensitivity
+                    
+                    // Restrict looking straight up or down completely
+                    rotationInput.y = Math.max(-Math.PI/2.2, Math.min(Math.PI/2.2, rotationInput.y));
+
+                    lastLookX = touch.clientX;
+                    lastLookY = touch.clientY;
+                }
+            }
+        });
+
+        const endLook = (e) => {
+            if (!lookActive) return;
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                if (e.changedTouches[i].identifier === lookTouchId) {
+                    lookActive = false;
+                    lookTouchId = null;
+                }
+            }
+        };
+        window.addEventListener('touchend', endLook);
+
+        // --- 4. FALLBACK DESKTOP CONTROLS ---
+        let keys = { w:0, a:0, s:0, d:0 };
+        window.addEventListener('keydown', (e) => {
+            if(e.key.toLowerCase() in keys) keys[e.key.toLowerCase()] = 1;
+        });
+        window.addEventListener('keyup', (e) => {
+            if(e.key.toLowerCase() in keys) keys[e.key.toLowerCase()] = 0;
+        });
+        // Desktop mouse look emulation fallback
+        let isMouseDown = false;
+        window.addEventListener('mousedown', (e) => { if(e.clientX > window.innerWidth/2) { isMouseDown = true; lastLookX = e.clientX; lastLookY = e.clientY; } });
+        window.addEventListener('mousemove', (e) => {
+            if(isMouseDown) {
+                rotationInput.x -= (e.clientX - lastLookX) * 0.005;
+                rotationInput.y -= (e.clientY - lastLookY) * 0.005;
+                rotationInput.y = Math.max(-Math.PI/2.2, Math.min(Math.PI/2.2, rotationInput.y));
+                lastLookX = e.clientX; lastLookY = e.clientY;
+            }
+        });
+        window.addEventListener('mouseup', () => isMouseDown = false);
+
+
+        // --- 5. MAIN GAME LOOP (MOVEMENT ENGINE) ---
+        const clock = new THREE.Clock();
+        const moveSpeed = 8.0; // Movement velocity units per second
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            // Apply Camera Rotations
+            cameraNode.rotation.y = rotationInput.x;
+            fpsCamera.rotation.x = rotationInput.y;
+
+            // Combine Desktop and Mobile Joysticks inputs
+            let forwardInput = -moveInput.y + (keys.w - keys.s);
+            let sideInput = moveInput.x + (keys.d - keys.a);
+
+            if (forwardInput !== 0 || sideInput !== 0) {
+                // Calculate moving relative to the direction the camera is facing
+                const directionForward = new THREE.Vector3(0, 0, -1).applyQuaternion(cameraNode.quaternion);
+                const directionSide = new THREE.Vector3(1, 0, 0).applyQuaternion(cameraNode.quaternion);
+                
+                // Keep movement locked strictly parallel to the ground (no flying)
+                directionForward.y = 0;
+                directionSide.y = 0;
+                directionForward.normalize();
+                directionSide.normalize();
+
+                // Apply translations based on inputs
+                cameraNode.position.addScaledVector(directionForward, forwardInput * moveSpeed * delta);
+                cameraNode.position.addScaledVector(directionSide, sideInput * moveSpeed * delta);
+            }
+
+            renderer.render(scene, fpsCamera);
+        }
+
+        // Handle Responsive Screen Resizing
+        window.addEventListener('resize', () => {
+            fpsCamera.aspect = window.innerWidth / window.innerHeight;
+            fpsCamera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Fire up engine loop
+        animate();
+    </script>
+</body>
+</html>
